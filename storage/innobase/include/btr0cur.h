@@ -752,7 +752,7 @@ struct btr_cur_t {
                                   mtr_t &mtr);
 
 #ifdef BTR_CUR_HASH_ADAPT
-  void search_info_update() const noexcept;
+  void search_info_update(const mtr_t &mtr) const noexcept;
 
   /** Check if a guessed position for a tree cursor is correct.
   @param tuple  search key

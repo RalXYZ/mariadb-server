@@ -64,9 +64,11 @@ If new_block is already hashed, then any hash index for block is dropped.
 If new_block is not hashed, and block is hashed, then a new hash index is
 built to new_block with the same parameters as block.
 @param new_block   destination page
-@param block       source page (subject to deletion later) */
+@param block       source page (subject to deletion later)
+@param mtr         mini-transaction */
 void btr_search_move_or_delete_hash_entries(buf_block_t *new_block,
-                                            buf_block_t *block) noexcept;
+                                            buf_block_t *block,
+                                            const mtr_t &mtr) noexcept;
 
 /** Drop any adaptive hash index entries that point to an index page.
 @param block        latched block containing index page, or a buffer-unfixed
@@ -84,8 +86,10 @@ void btr_search_drop_page_hash_when_freed(mtr_t *mtr, const page_id_t page_id)
 
 /** Update the page hash index after a single record is inserted on a page.
 @param cursor cursor which was positioned before the inserted record
-@param reorg  whether the page was reorganized */
-void btr_search_update_hash_on_insert(btr_cur_t *cursor, bool reorg) noexcept;
+@param reorg  whether the page was reorganized
+@param mtr    mini-transaction */
+void btr_search_update_hash_on_insert(btr_cur_t *cursor, bool reorg,
+                                      const mtr_t &mtr) noexcept;
 
 /** Updates the page hash index before a single record is deleted from a page.
 @param cursor   cursor positioned on the to-be-deleted record */
@@ -432,8 +436,8 @@ extern ulint btr_search_n_hash_fail;
 # define btr_search_sys_create()
 # define btr_search_sys_free()
 # define btr_search_drop_page_hash_index(block, not_garbage)
-# define btr_search_move_or_delete_hash_entries(new_block, block)
-# define btr_search_update_hash_on_insert(cursor, ahi_latch)
+# define btr_search_move_or_delete_hash_entries(new_block, block, mtr)
+# define btr_search_update_hash_on_insert(cursor, ahi_latch, mtr)
 # define btr_search_update_hash_on_delete(cursor)
 # ifdef UNIV_DEBUG
 #  define btr_search_check_marked_free_index(block)
