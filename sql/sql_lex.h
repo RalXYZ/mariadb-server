@@ -5559,7 +5559,8 @@ class sp_lex_set_var: public sp_lex_local
 {
 public:
   sp_lex_set_var(THD *thd, const LEX *oldlex)
-   :sp_lex_local(thd, oldlex)
+   :sp_lex_local(thd, oldlex),
+    m_value(nullptr)
   {
     // Set new LEX as if we at start of set rule
     init_select();
@@ -5568,6 +5569,7 @@ public:
     autocommit= 0;
     option_type= oldlex->option_type; // Inherit from the outer lex
   }
+  Item *m_value; // Needed for HACK2
 };
 
 
