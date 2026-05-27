@@ -6006,11 +6006,7 @@ extern "C" void thd_mark_transaction_to_rollback(MYSQL_THD thd, bool all)
 
 extern "C" bool thd_binlog_filter_ok(const MYSQL_THD thd)
 {
-  /*
-    TODO: Replace by binlog_state & BINLOG_FILTER) when BINLOG_FILTER
-    is set when thd->db.str changes value.
-  */
-  return binlog_filter->db_ok(thd->db.str);
+  return !(thd->binlog_state & BINLOG_STATE_FILTER);
 }
 
 /*
@@ -6934,7 +6930,7 @@ int THD::decide_logging_format(TABLE_LIST *tables)
     Strip the binlogging restrictions from the state that are calculated
     later in this function
   */
-  binlog_state= (binlog_state & ~(BINLOG_STATE_FILTER | BINLOG_STATE_READONLY));
+  binlog_state= (binlog_state & ~BINLOG_STATE_READONLY);
   /* We should have either binlog or wsrep_emulate_binlog active */
   DBUG_ASSERT((binlog_state & BINLOG_STATE_ACTIVE) &&
               binlog_state & (BINLOG_STATE_OPEN | BINLOG_STATE_WSREP));
@@ -7003,9 +6999,6 @@ int THD::decide_logging_format(TABLE_LIST *tables)
     DBUG_ASSERT((binlog_state & (BINLOG_STATE_WSREP | BINLOG_STATE_ACTIVE)) ==
                 (BINLOG_STATE_WSREP | BINLOG_STATE_ACTIVE));
 #endif /* WITH_WSREP */
-
-  if (binlog_format == BINLOG_FORMAT_STMT && !binlog_filter->db_ok(db.str))
-    binlog_state= binlog_state | BINLOG_STATE_FILTER;
 
   if (WSREP_EMULATE_BINLOG_NNULL(this) ||
       (binlog_ready_no_wsrep() && !(binlog_state & BINLOG_STATE_FILTER)))
@@ -7499,7 +7492,7 @@ int THD::decide_logging_format(TABLE_LIST *tables)
                         mysql_bin_log.is_open(),
                         (variables.option_bits & OPTION_BIN_LOG),
                         (uint) binlog_format,
-                        binlog_filter->db_ok(db.str),
+                        binlog_state & BINLOG_STATE_FILTER,
                         binlog_state));
 
     /* TODO: Check if the following is really needed */
@@ -7605,9 +7598,9 @@ exit:;
 
 bool THD::binlog_table_should_be_logged(const LEX_CSTRING *db)
 {
-  return (binlog_ready_no_wsrep() &&
-          (wsrep_binlog_format(variables.binlog_format) != BINLOG_FORMAT_STMT ||
-           binlog_filter->db_ok(db->str)));
+  return binlog_ready_no_wsrep() &&
+         (wsrep_binlog_format(variables.binlog_format) != BINLOG_FORMAT_STMT ||
+          !(binlog_state & BINLOG_STATE_FILTER));
 }
 
 /* Declare in unnamed namespace. */
