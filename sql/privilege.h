@@ -823,7 +823,7 @@ public:
   ulonglong operator~() const { return ~certainly_allowed(ALL_KNOWN_ACL); };
 
   /* Return bits that are requested and denied. */
-  privilege_t is_denied(privilege_t priv) const
+  privilege_t denied_privs(privilege_t priv) const
   {
     return (privilege_t) (m_deny_bits & priv);
   }
@@ -840,7 +840,8 @@ inline access_t merge_same_level(const access_t& first, const access_t& second)
   return res.merge_same_level(second);
 }
 
-inline access_t merge_same_level(const access_t &first, const access_t &second, const access_t& third)
+inline access_t merge_same_level(const access_t &first, const access_t &second,
+                                 const access_t& third)
 {
   return merge_same_level(first, merge_same_level(second,third));
 }

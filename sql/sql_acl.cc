@@ -993,6 +993,8 @@ static inline int cmplen(size_t len1, size_t len2)
 
 static int compare_fs(const LEX_CSTRING &s1, const LEX_CSTRING &s2)
 {
+  DBUG_ASSERT(s1.str != NULL || s1.length == 0);
+  DBUG_ASSERT(s2.str != NULL || s2.length == 0);
   if (!s1.str || !s2.str)
     return cmplen(s1.length, s2.length);
   return Lex_ident_fs::charset_info()->strnncoll(s1.str, s1.length,
@@ -1001,12 +1003,38 @@ static int compare_fs(const LEX_CSTRING &s1, const LEX_CSTRING &s2)
 
 static int compare_ci(const LEX_CSTRING &s1, const LEX_CSTRING &s2)
 {
+  DBUG_ASSERT(s1.str != NULL || s1.length == 0);
+  DBUG_ASSERT(s2.str != NULL || s2.length == 0);
   if (!s1.str || !s2.str)
     return cmplen(s1.length, s2.length);
   return Lex_ident_ci::charset_info()->strnncoll(s1.str, s1.length,
                                                   s2.str, s2.length);
 }
 
+/**
+  Helper  function for matching DENY entries.
+
+  Lexicographically compares deny privilege entries (represented by the parts)
+  The order is determined by the following fields in this order:
+  (type, db, tbl, col).
+
+  Comparison of type is numeric.
+  Comparison for db, tbl parts is according to the case sensitivity rule
+  (lowercase_table_names)
+  Comparison for col is always case insensitive.
+
+  @param[in] p1 - priv type of entry 1
+  @param[in] d1 - db name of entry 1
+  @param[in] t1 - table name of entry 1
+  @param[in] c1 - column name of entry 1
+
+  @param[in] p2 - type of entry 2
+  @param[in] d2 - db name of entry 2
+  @param[in] t2 - table name of entry 2
+  @param[in] c2 - column name of entry 2
+  @return <0 if entry 1 is smaller, 0 if they are equal, >0 if entry 2 is
+  smaller.
+*/
 static int compare_deny_identity(
   ACL_PRIV_TYPE p1, const LEX_CSTRING &d1, const LEX_CSTRING &t1, const LEX_CSTRING &c1,
   ACL_PRIV_TYPE p2, const LEX_CSTRING &d2, const LEX_CSTRING &t2, const LEX_CSTRING &c2)
@@ -1033,7 +1061,7 @@ static int compare_deny_identity(
   return compare_ci(c1, c2);
 }
 
-bool deny_matches(ACL_PRIV_TYPE p1, const char *d1, const char *t1, const char *c1,
+static bool deny_matches(ACL_PRIV_TYPE p1, const char *d1, const char *t1, const char *c1,
                   ACL_PRIV_TYPE p2, const char *d2, const char *t2, const char *c2)
 {
   return compare_deny_identity(
@@ -1108,12 +1136,8 @@ static  bool append_str_value(String *to, const LEX_CSTRING &str)
   Helper for json parsing and generation to get the correct field name for a
   given ACL_PRIV_TYPE
 */
-LEX_CSTRING db_term_by_priv_type(ACL_PRIV_TYPE)
-{
-  return LEX_CSTRING{STRING_WITH_LEN("db")};
-}
 
-LEX_CSTRING table_or_routine_term_by_priv_type(ACL_PRIV_TYPE type)
+static LEX_CSTRING table_or_routine_term_by_priv_type(ACL_PRIV_TYPE type)
 {
   if (type == PRIV_TYPE_COLUMN)
     return LEX_CSTRING{STRING_WITH_LEN("table")};
@@ -1125,15 +1149,31 @@ LEX_CSTRING table_or_routine_term_by_priv_type(ACL_PRIV_TYPE type)
   return acl_priv_type_to_str(type);
 }
 
+/*
+   Maximum number of bytes needed for a JSON entry.
+
+   Used in StringBuffer reservation when building JSON representation of DENY
+   entries (deliberately chosen so as to avoid dynamic resizing of the buffer,
+   and error handling complexity in edge cases)
+*/
+static constexpr size_t DENY_JSON_ENTRY_BUFSIZE=
+ sizeof("{\"type\":\"\"column\",\"db\":\"\",\"table\":\"\",\"column\":\"\",\"bits\":}")
+    + /* db, table, column, all json escaped */ (3 * NAME_LEN) * 2
+    + 20 /* max digits for bits*/;
+
 /**
   Helper function to build JSON representation of a DENY_ENTRY
-  @param entry       The deny entry to serialize
-  @param json_buf    StringBuffer to append the JSON to
 
+  @param entry       The deny entry to serialize
+  @param json_buf    StringBuffer to append the JSON to.
   @retval 0  Success
   @retval 1  Error
+
+  @note json_buf has maximum capacity of DENY_JSON_ENTRY_BUFSIZE, so this
+  function will not fail due to resizing issues.
 */
-static int deny_entry_to_json(const deny_data_t &entry, StringBuffer<512> &json_buf)
+static int deny_entry_to_json(const deny_data_t &entry,
+                              StringBuffer<DENY_JSON_ENTRY_BUFSIZE> &json_buf)
 {
   json_buf.length(0);
   json_buf.append(STRING_WITH_LEN("{\"type\":\""));
@@ -1146,9 +1186,7 @@ static int deny_entry_to_json(const deny_data_t &entry, StringBuffer<512> &json_
     goto end;
 
   DBUG_ASSERT(entry.db); // Non-global entries must have a db field
-  json_buf.append(STRING_WITH_LEN(","));
-  append_str_value(&json_buf, db_term_by_priv_type(entry.type));
-  json_buf.append(STRING_WITH_LEN(":"));
+  json_buf.append(STRING_WITH_LEN(",\"db\":"));
   append_str_value(&json_buf, Lex_cstring_strlen(entry.db));
   if (entry.type == PRIV_TYPE_DB)
     goto end;
@@ -1172,7 +1210,7 @@ end:
   json_buf.append(STRING_WITH_LEN(",\"bits\":"));
   json_buf.append_ulonglong(entry.deny_bits);
   json_buf.append('}');
-
+  DBUG_ASSERT(json_buf.length() <= DENY_JSON_ENTRY_BUFSIZE);
   return 0;
 }
 
@@ -1237,8 +1275,7 @@ static int deny_entry_from_json(const char *element, int element_len,
      return 0; // No more fields expected for global entries
 
   // Parse db
-   if (json_get_object_key(element, element + element_len,
-                           db_term_by_priv_type(entry.type).str,
+   if (json_get_object_key(element, element + element_len, "db",
                          &field_val, &field_len) == JSV_STRING)
   {
     int len= json_unescape(json_charset,
@@ -1273,10 +1310,11 @@ static int deny_entry_from_json(const char *element, int element_len,
       table_buf[len]= '\0';
       entry.table_or_routine= table_buf;
     }
+    else
+      return 1; // Error unescaping table/routine name
   }
   else
-    return 1; // table/routine field is mandatory for non-global, non-db
-              // entries
+    return 1; // table/routine field is mandatory for non-global, non-db entry
 
   if (entry.type != PRIV_TYPE_COLUMN)
     return 0; // No more fields expected for routine/table level entries
@@ -1828,6 +1866,7 @@ class User_table_tabular: public User_table
                         const char *, privilege_t, bool,
                         privilege_t &) const override
   {
+    my_error(ER_NOT_SUPPORTED_YET, MYF(0), "DENY with old mysql.user table");
     return 1;
   }
 
@@ -2156,7 +2195,6 @@ class User_table_json: public User_table
     }
     else if (rights)
     {
-      // set_int_value("deny", deny & (longlong) GLOBAL_ACLS);
       privilege_t out_privs;
       update_deny_entry(ACL_PRIV_TYPE::PRIV_TYPE_GLOBAL, NULL,
             NULL, NULL,  rights & GLOBAL_ACLS,  revoke, out_privs);
@@ -2250,7 +2288,8 @@ class User_table_json: public User_table
     deny_data_t target(type, db, table_or_routine, column, NO_ACL);
 
     StringBuffer<JSON_SIZE> json(m_table->field[2]->charset());
-    json.append('[');
+    if(json.append('['))
+      return 1;
 
     bool found= false;
     bool first_entry= true;
@@ -2268,13 +2307,14 @@ class User_table_json: public User_table
           continue;  // drop entries that become empty
       }
 
-      if (json.length() > 1)
-        json.append(',');
+      if (json.length() > 1 && json.append(','))
+        return 1;
       first_entry= false;
-      StringBuffer<512> js(system_charset_info);
+      StringBuffer<DENY_JSON_ENTRY_BUFSIZE> js(system_charset_info);
       if (deny_entry_to_json(e, js))
         return 1;
-      json.append(js.ptr(), js.length());
+      if (json.append(js.ptr(), js.length()))
+        return 1;
     }
 
     // If not found and not revoking, add new entry
@@ -2288,19 +2328,21 @@ class User_table_json: public User_table
 
       out_privs= new_privs;
 
-      if (!first_entry)
-        json.append(',');
+      if (!first_entry && json.append(','))
+        return 1;
 
       // Create entry with new privileges
       deny_data_t new_entry= target;
       new_entry.deny_bits= out_privs;
       DBUG_ASSERT(new_entry.deny_bits);
-      StringBuffer<512> entry_json(system_charset_info);
+      StringBuffer<DENY_JSON_ENTRY_BUFSIZE> entry_json(system_charset_info);
       if (deny_entry_to_json(new_entry, entry_json))
         return 1;
-      json.append(entry_json.ptr(), entry_json.length());
+      if (json.append(entry_json.ptr(), entry_json.length()))
+        return 1;
     }
-    json.append(']');
+    if (json.append(']'))
+      return 1;
 
     // Update the JSON field
     if (set_value("denies", json.ptr(), json.length(), false) == JSV_BAD_JSON)
@@ -5898,11 +5940,11 @@ static int update_denies_in_user_table(const User_table &user_table,
 
   /* Change entry now*/
   if (revoke_all)
-  {
-    user_table.remove_all_deny_entries();
-  }
-  else if (user_table.update_deny_entry(type, db, table_or_routine, column,
-                                        rights, revoke_grant, out_denies))
+    error= user_table.remove_all_deny_entries();
+  else
+    error= user_table.update_deny_entry(type, db, table_or_routine, column,
+                                        rights, revoke_grant, out_denies);
+  if (error)
   {
     my_error(ER_INTERNAL_ERROR, MYF(0),
              "Failed to update DENY privileges");
@@ -5927,15 +5969,22 @@ static int update_denies_in_user_table(const User_table &user_table,
       otherwise  seems difficult to maintain incrementally
       for REVOKE.
     */
-    clear_all_denies(combo);
-    apply_all_denies_to_caches(user_table, combo);
+    error= clear_all_denies(combo);
+    if (!error)
+     error= apply_all_denies_to_caches(user_table, combo);
   }
   else
   {
-    apply_deny_to_caches(combo, access_t(NO_ACL, out_denies), type, db,
+    error= apply_deny_to_caches(combo, access_t(NO_ACL, out_denies), type, db,
                         table_or_routine, column);
   }
+  if (error)
+  {
+    my_error(ER_INTERNAL_ERROR, MYF(0), "Failed to update DENY privileges in cache");
+    DBUG_RETURN(-1);
+  }
   DBUG_RETURN(0);
+
 }
 
 /*
@@ -6731,6 +6780,12 @@ column_hash_search(GRANT_TABLE *t, const LEX_CSTRING &cname)
                                        (uchar*)cname.str, cname.length);
 }
 
+/* Helper for case-insensitive matching of host name */
+static bool host_matches(const LEX_USER &combo, const char *host)
+{
+  return Lex_ident_host(combo.host).streq(
+          Lex_cstring_strlen(safe_str(host)));
+}
 
 /** Clear deny bits from all routine-level entries in hash for combo. */
 static int clear_proc_denies(HASH *hash, const LEX_USER &combo)
@@ -6739,7 +6794,7 @@ static int clear_proc_denies(HASH *hash, const LEX_USER &combo)
   {
     GRANT_NAME *grant= (GRANT_NAME *) my_hash_element(hash, i);
     if (!strcmp(grant->user, combo.user.str) &&
-        !strcmp(safe_str(grant->host.hostname), combo.host.str))
+        host_matches(combo, grant->host.hostname))
     {
       grant->privs.set_deny(NO_ACL, NO_ACL);
       grant->init_privs= grant->privs;
@@ -6781,7 +6836,7 @@ static int clear_all_denies(const LEX_USER &combo)
     ACL_DB *acl_db= &acl_dbs.at(i);
     if (strcmp(acl_db->user, combo.user.str))
       break;
-    if (!strcmp(safe_str(acl_db->host.hostname), combo.host.str))
+    if (host_matches(combo ,acl_db->host.hostname))
     {
       acl_db->access.set_deny(NO_ACL, NO_ACL);
       acl_db->initial_access= acl_db->access;
@@ -6798,7 +6853,7 @@ static int clear_all_denies(const LEX_USER &combo)
   {
     GRANT_TABLE *gt= (GRANT_TABLE *) my_hash_element(&column_priv_hash, i);
     if (!strcmp(gt->user, combo.user.str) &&
-        !strcmp(safe_str(gt->host.hostname), combo.host.str))
+        host_matches(combo, gt->host.hostname))
     {
       gt->privs.set_deny(NO_ACL, NO_ACL);
       gt->init_privs= gt->privs;
@@ -6898,8 +6953,9 @@ static int apply_deny_db(const LEX_USER &combo, const access_t& acc, const char 
      acl_insert_db(username, hostname,db, acc);
   }
   /* Update parent's deny_subtree*/
-  apply_deny_user(combo,
-                   access_t(NO_ACL, NO_ACL, acc.deny_bits() | acc.deny_subtree()));
+  access_t parent_acc(NO_ACL, NO_ACL, acc.deny_bits()|acc.deny_subtree());
+  if (apply_deny_user(combo, parent_acc))
+    return 1;
   return 0;
 }
 
@@ -6932,7 +6988,9 @@ static int apply_deny_table(const LEX_USER &combo,const access_t& acc, const cha
     my_hash_delete(&column_priv_hash, (uchar *) gt);
 
   /* Update deny_subtree for the parent*/
-  apply_deny_db(combo, access_t(NO_ACL, NO_ACL, acc.deny_bits() | acc.deny_subtree()),   db);
+  access_t parent_acc(NO_ACL, NO_ACL, acc.deny_bits()|acc.deny_subtree());
+  if (apply_deny_db(combo, parent_acc, db))
+    return 1;
   return 0;
 }
 
@@ -6994,8 +7052,9 @@ static int apply_deny_column(const LEX_USER &combo, const access_t &access,const
       my_hash_delete(&column_priv_hash, (uchar *) grant_table);
   }
   /* Update parent's subtree_denies*/
-  apply_deny_table(combo, access_t(NO_ACL, NO_ACL, access.deny_bits() | access.deny_subtree()),
-      db, table);
+  access_t parent_acc(NO_ACL, NO_ACL, access.deny_bits()|access.deny_subtree());
+  if (apply_deny_table(combo, parent_acc, db, table))
+    return 1;
   return 0;
 }
 
@@ -7053,8 +7112,9 @@ static int apply_deny_proc(const LEX_USER &combo, const access_t &access, ACL_PR
     }
   }
   /* Update parent's deny_subtree*/
-  apply_deny_db(combo, access_t(NO_ACL, NO_ACL, access.deny_bits() | access.deny_subtree()),
-      db);
+  access_t parent_acc(NO_ACL, NO_ACL, access.deny_bits()|access.deny_subtree());
+  if (apply_deny_db(combo, parent_acc, db))
+    return 1;
   return 0;
 }
 
@@ -9952,7 +10012,7 @@ bool check_grant(THD *thd, privilege_t want_access, TABLE_LIST *tables,
       continue;
     }
     /* Check if some required privs were denied */
-    denied= t_ref->grant.privilege.is_denied(original_want_access);
+    denied= t_ref->grant.privilege.denied_privs(original_want_access);
     if (denied)
     {
       want_access= denied;
@@ -10127,7 +10187,7 @@ bool check_grant_column(THD *thd, GRANT_INFO *grant,
   DBUG_PRINT("info", ("table: %s  want_access: %llx", table_name,
                       (longlong) grant->want_privilege));
 
-  want_access= grant->privilege.is_denied(grant->want_privilege);
+  want_access= grant->privilege.denied_privs(grant->want_privilege);
   if (want_access)
     goto err;
 
@@ -10289,7 +10349,7 @@ bool check_grant_all_columns(THD *thd, privilege_t want_access_arg,
       db_name= fields->get_db_name().str;
       grant= fields->grant();
       /* get a fresh one for each table */
-      denied= grant->privilege.is_denied(want_access_arg);
+      denied= grant->privilege.denied_privs(want_access_arg);
       if (denied)
       {
         want_access= denied;
@@ -10333,7 +10393,7 @@ bool check_grant_all_columns(THD *thd, privilege_t want_access_arg,
         }
       }
       /* Check column-level deny before checking grants */
-      privilege_t col_denied= have_access.is_denied(want_access_arg);
+      privilege_t col_denied= have_access.denied_privs(want_access_arg);
       if (col_denied)
       {
         want_access= col_denied;
@@ -10427,7 +10487,7 @@ static bool has_some_table_privs(GRANT_TABLE *grant_table,
     return true;
 
   privilege_t cols= grant_table->cols;
-  if (cols != NO_ACL && table_access.is_denied(cols) != cols)
+  if (cols != NO_ACL && table_access.denied_privs(cols) != cols)
     return true;
 
   /* Neither table level nor, no column level grants.*/
@@ -10522,7 +10582,7 @@ bool check_grant_db(THD *thd, const access_t &access, const char *db)
   CharBuffer<key_data_size + MY_CS_MBMAXLEN> key, key2;
   bool error= TRUE;
 
-  if (access.is_denied(TABLE_ACLS | PROC_ACLS) == (TABLE_ACLS | PROC_ACLS))
+  if (access.denied_privs(TABLE_ACLS | PROC_ACLS) == (TABLE_ACLS | PROC_ACLS))
     return 1; // all table and routine privileges are denied
 
   if (access.maybe_allowed(TABLE_ACLS | PROC_ACLS))

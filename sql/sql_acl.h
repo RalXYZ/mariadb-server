@@ -338,11 +338,11 @@ protected:
 #endif
 public:
   Sql_cmd_grant(enum_sql_command command)
-   :m_command(command)
+   :m_command(command),m_deny(false)
   { }
   bool is_revoke() const { return m_command == SQLCOM_REVOKE; }
   enum_sql_command sql_command_code() const override { return m_command; }
-  void set_deny(bool value) { m_deny= value; }
+  void set_deny() { m_deny= true; }
 };
 
 

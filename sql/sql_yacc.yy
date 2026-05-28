@@ -18265,12 +18265,11 @@ handler_rkey_mode:
 revoke:
           REVOKE clear_privileges revoke_privileges_or_proxy
           {
-            static_cast<Sql_cmd_grant*>(Lex->m_sql_cmd)->set_deny(false);
           }
         |
           REVOKE DENY clear_privileges revoke_privileges
           {
-            static_cast<Sql_cmd_grant*>(Lex->m_sql_cmd)->set_deny(true);
+            static_cast<Sql_cmd_grant*>(Lex->m_sql_cmd)->set_deny();
           }
         | REVOKE clear_privileges ALL opt_privileges ',' GRANT OPTION FROM user_and_role_list
           {
@@ -18321,13 +18320,12 @@ admin_option_for_role:
 deny:
           DENY clear_privileges grant_privileges_command
           {
-            static_cast<Sql_cmd_grant*>(Lex->m_sql_cmd)->set_deny(true);
+            static_cast<Sql_cmd_grant*>(Lex->m_sql_cmd)->set_deny();
           }
         ;
 grant:
           GRANT clear_privileges grant_command
           {
-            static_cast<Sql_cmd_grant*>(Lex->m_sql_cmd)->set_deny(false);
           }
         | GRANT clear_privileges grant_role_command
           {
