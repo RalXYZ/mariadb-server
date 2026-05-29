@@ -993,6 +993,8 @@ static inline int cmplen(size_t len1, size_t len2)
 
 static int compare_fs(const LEX_CSTRING &s1, const LEX_CSTRING &s2)
 {
+  DBUG_ASSERT(s1.str != NULL || s1.length == 0);
+  DBUG_ASSERT(s2.str != NULL || s2.length == 0);
   if (!s1.str || !s2.str)
     return cmplen(s1.length, s2.length);
   return Lex_ident_fs::charset_info()->strnncoll(s1.str, s1.length,
@@ -1001,12 +1003,38 @@ static int compare_fs(const LEX_CSTRING &s1, const LEX_CSTRING &s2)
 
 static int compare_ci(const LEX_CSTRING &s1, const LEX_CSTRING &s2)
 {
+  DBUG_ASSERT(s1.str != NULL || s1.length == 0);
+  DBUG_ASSERT(s2.str != NULL || s2.length == 0);
   if (!s1.str || !s2.str)
     return cmplen(s1.length, s2.length);
   return Lex_ident_ci::charset_info()->strnncoll(s1.str, s1.length,
                                                   s2.str, s2.length);
 }
 
+/**
+  Helper  function for matching DENY entries.
+
+  Lexicographically compares deny privilege entries (represented by the parts)
+  The order is determined by the following fields in this order:
+  (type, db, tbl, col).
+
+  Comparison of type is numeric.
+  Comparison for db, tbl parts is according to the case sensitivity rule
+  (lowercase_table_names)
+  Comparison for col is always case insensitive.
+
+  @param[in] p1 - priv type of entry 1
+  @param[in] d1 - db name of entry 1
+  @param[in] t1 - table name of entry 1
+  @param[in] c1 - column name of entry 1
+
+  @param[in] p2 - type of entry 2
+  @param[in] d2 - db name of entry 2
+  @param[in] t2 - table name of entry 2
+  @param[in] c2 - column name of entry 2
+  @return <0 if entry 1 is smaller, 0 if they are equal, >0 if entry 2 is
+  smaller.
+*/
 static int compare_deny_identity(
   ACL_PRIV_TYPE p1, const LEX_CSTRING &d1, const LEX_CSTRING &t1, const LEX_CSTRING &c1,
   ACL_PRIV_TYPE p2, const LEX_CSTRING &d2, const LEX_CSTRING &t2, const LEX_CSTRING &c2)
@@ -1033,7 +1061,7 @@ static int compare_deny_identity(
   return compare_ci(c1, c2);
 }
 
-bool deny_matches(ACL_PRIV_TYPE p1, const char *d1, const char *t1, const char *c1,
+static bool deny_matches(ACL_PRIV_TYPE p1, const char *d1, const char *t1, const char *c1,
                   ACL_PRIV_TYPE p2, const char *d2, const char *t2, const char *c2)
 {
   return compare_deny_identity(
@@ -1125,15 +1153,31 @@ LEX_CSTRING table_or_routine_term_by_priv_type(ACL_PRIV_TYPE type)
   return acl_priv_type_to_str(type);
 }
 
+/*
+   Maximum number of bytes needed for a JSON entry.
+
+   Used in StringBuffer reservation when building JSON representation of DENY
+   entries (deliberately chosen so as to avoid dynamic resizing of the buffer,
+   and error handling complexity in edge cases)
+*/
+static constexpr size_t DENY_JSON_ENTRY_BUFSIZE=
+ sizeof("{\"type\":\"\"column\",\"db\":\"\",\"table\":\"\",\"column\":\"\",\"bits\":}")
+    + /* db, table, column, all json escaped */ (3 * NAME_LEN) * 2
+    + 20 /* max digits for bits*/;
+
 /**
   Helper function to build JSON representation of a DENY_ENTRY
-  @param entry       The deny entry to serialize
-  @param json_buf    StringBuffer to append the JSON to
 
+  @param entry       The deny entry to serialize
+  @param json_buf    StringBuffer to append the JSON to.
   @retval 0  Success
   @retval 1  Error
+
+  @note json_buf has maximum capacity of DENY_JSON_ENTRY_BUFSIZE, so this
+  function will not fail due to resizing issues.
 */
-static int deny_entry_to_json(const deny_data_t &entry, StringBuffer<512> &json_buf)
+static int deny_entry_to_json(const deny_data_t &entry,
+                              StringBuffer<DENY_JSON_ENTRY_BUFSIZE> &json_buf)
 {
   json_buf.length(0);
   json_buf.append(STRING_WITH_LEN("{\"type\":\""));
@@ -1273,10 +1317,11 @@ static int deny_entry_from_json(const char *element, int element_len,
       table_buf[len]= '\0';
       entry.table_or_routine= table_buf;
     }
+    else
+      return 1; // Error unescaping table/routine name
   }
   else
-    return 1; // table/routine field is mandatory for non-global, non-db
-              // entries
+    return 1; // table/routine field is mandatory for non-global, non-db entry
 
   if (entry.type != PRIV_TYPE_COLUMN)
     return 0; // No more fields expected for routine/table level entries
@@ -1828,6 +1873,7 @@ class User_table_tabular: public User_table
                         const char *, privilege_t, bool,
                         privilege_t &) const override
   {
+    my_error(ER_NOT_SUPPORTED_YET, MYF(0), "DENY with old mysql.user table");
     return 1;
   }
 
@@ -2156,7 +2202,6 @@ class User_table_json: public User_table
     }
     else if (rights)
     {
-      // set_int_value("deny", deny & (longlong) GLOBAL_ACLS);
       privilege_t out_privs;
       update_deny_entry(ACL_PRIV_TYPE::PRIV_TYPE_GLOBAL, NULL,
             NULL, NULL,  rights & GLOBAL_ACLS,  revoke, out_privs);
@@ -2250,7 +2295,8 @@ class User_table_json: public User_table
     deny_data_t target(type, db, table_or_routine, column, NO_ACL);
 
     StringBuffer<JSON_SIZE> json(m_table->field[2]->charset());
-    json.append('[');
+    if(json.append('['))
+      return 1;
 
     bool found= false;
     bool first_entry= true;
@@ -2268,13 +2314,14 @@ class User_table_json: public User_table
           continue;  // drop entries that become empty
       }
 
-      if (json.length() > 1)
-        json.append(',');
+      if (json.length() > 1 && json.append(','))
+        return 1;
       first_entry= false;
-      StringBuffer<512> js(system_charset_info);
+      StringBuffer<DENY_JSON_ENTRY_BUFSIZE> js(system_charset_info);
       if (deny_entry_to_json(e, js))
         return 1;
-      json.append(js.ptr(), js.length());
+      if (json.append(js.ptr(), js.length()))
+        return 1;
     }
 
     // If not found and not revoking, add new entry
@@ -2288,19 +2335,21 @@ class User_table_json: public User_table
 
       out_privs= new_privs;
 
-      if (!first_entry)
-        json.append(',');
+      if (!first_entry && json.append(','))
+        return 1;
 
       // Create entry with new privileges
       deny_data_t new_entry= target;
       new_entry.deny_bits= out_privs;
       DBUG_ASSERT(new_entry.deny_bits);
-      StringBuffer<512> entry_json(system_charset_info);
+      StringBuffer<DENY_JSON_ENTRY_BUFSIZE> entry_json(system_charset_info);
       if (deny_entry_to_json(new_entry, entry_json))
         return 1;
-      json.append(entry_json.ptr(), entry_json.length());
+      if (json.append(entry_json.ptr(), entry_json.length()))
+        return 1;
     }
-    json.append(']');
+    if (json.append(']'))
+      return 1;
 
     // Update the JSON field
     if (set_value("denies", json.ptr(), json.length(), false) == JSV_BAD_JSON)
