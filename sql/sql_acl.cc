@@ -1136,10 +1136,6 @@ static  bool append_str_value(String *to, const LEX_CSTRING &str)
   Helper for json parsing and generation to get the correct field name for a
   given ACL_PRIV_TYPE
 */
-LEX_CSTRING db_term_by_priv_type(ACL_PRIV_TYPE)
-{
-  return LEX_CSTRING{STRING_WITH_LEN("db")};
-}
 
 LEX_CSTRING table_or_routine_term_by_priv_type(ACL_PRIV_TYPE type)
 {
@@ -1190,9 +1186,7 @@ static int deny_entry_to_json(const deny_data_t &entry,
     goto end;
 
   DBUG_ASSERT(entry.db); // Non-global entries must have a db field
-  json_buf.append(STRING_WITH_LEN(","));
-  append_str_value(&json_buf, db_term_by_priv_type(entry.type));
-  json_buf.append(STRING_WITH_LEN(":"));
+  json_buf.append(STRING_WITH_LEN(",\"db\":"));
   append_str_value(&json_buf, Lex_cstring_strlen(entry.db));
   if (entry.type == PRIV_TYPE_DB)
     goto end;
@@ -1281,8 +1275,7 @@ static int deny_entry_from_json(const char *element, int element_len,
      return 0; // No more fields expected for global entries
 
   // Parse db
-   if (json_get_object_key(element, element + element_len,
-                           db_term_by_priv_type(entry.type).str,
+   if (json_get_object_key(element, element + element_len, "db",
                          &field_val, &field_len) == JSV_STRING)
   {
     int len= json_unescape(json_charset,
@@ -5947,11 +5940,11 @@ static int update_denies_in_user_table(const User_table &user_table,
 
   /* Change entry now*/
   if (revoke_all)
-  {
-    user_table.remove_all_deny_entries();
-  }
-  else if (user_table.update_deny_entry(type, db, table_or_routine, column,
-                                        rights, revoke_grant, out_denies))
+    error= user_table.remove_all_deny_entries();
+  else
+    error= user_table.update_deny_entry(type, db, table_or_routine, column,
+                                        rights, revoke_grant, out_denies);
+  if (error)
   {
     my_error(ER_INTERNAL_ERROR, MYF(0),
              "Failed to update DENY privileges");
@@ -5976,15 +5969,22 @@ static int update_denies_in_user_table(const User_table &user_table,
       otherwise  seems difficult to maintain incrementally
       for REVOKE.
     */
-    clear_all_denies(combo);
-    apply_all_denies_to_caches(user_table, combo);
+    error= clear_all_denies(combo);
+    if (!error)
+     error= apply_all_denies_to_caches(user_table, combo);
   }
   else
   {
-    apply_deny_to_caches(combo, access_t(NO_ACL, out_denies), type, db,
+    error= apply_deny_to_caches(combo, access_t(NO_ACL, out_denies), type, db,
                         table_or_routine, column);
   }
+  if (error)
+  {
+    my_error(ER_INTERNAL_ERROR, MYF(0), "Failed to update DENY privileges in cache");
+    DBUG_RETURN(-1);
+  }
   DBUG_RETURN(0);
+
 }
 
 /*
@@ -6947,8 +6947,9 @@ static int apply_deny_db(const LEX_USER &combo, const access_t& acc, const char 
      acl_insert_db(username, hostname,db, acc);
   }
   /* Update parent's deny_subtree*/
-  apply_deny_user(combo,
-                   access_t(NO_ACL, NO_ACL, acc.deny_bits() | acc.deny_subtree()));
+  if (apply_deny_user(combo, access_t(NO_ACL, NO_ACL,
+                      acc.deny_bits() | acc.deny_subtree())))
+    return 1;
   return 0;
 }
 
@@ -6981,7 +6982,8 @@ static int apply_deny_table(const LEX_USER &combo,const access_t& acc, const cha
     my_hash_delete(&column_priv_hash, (uchar *) gt);
 
   /* Update deny_subtree for the parent*/
-  apply_deny_db(combo, access_t(NO_ACL, NO_ACL, acc.deny_bits() | acc.deny_subtree()),   db);
+  if (apply_deny_db(combo, access_t(NO_ACL, NO_ACL, acc.deny_bits() | acc.deny_subtree()),   db))
+    return 1;
   return 0;
 }
 
@@ -7043,8 +7045,10 @@ static int apply_deny_column(const LEX_USER &combo, const access_t &access,const
       my_hash_delete(&column_priv_hash, (uchar *) grant_table);
   }
   /* Update parent's subtree_denies*/
-  apply_deny_table(combo, access_t(NO_ACL, NO_ACL, access.deny_bits() | access.deny_subtree()),
-      db, table);
+  access_t parent_acc(NO_ACL, NO_ACL,
+                      access.deny_bits() | access.deny_subtree());
+  if (apply_deny_table(combo, parent_acc,  db, table))
+    return 1;
   return 0;
 }
 
@@ -7102,8 +7106,10 @@ static int apply_deny_proc(const LEX_USER &combo, const access_t &access, ACL_PR
     }
   }
   /* Update parent's deny_subtree*/
-  apply_deny_db(combo, access_t(NO_ACL, NO_ACL, access.deny_bits() | access.deny_subtree()),
-      db);
+  access_t parent_acc(NO_ACL, NO_ACL,
+                      access.deny_bits() | access.deny_subtree());
+  if (apply_deny_db(combo, parent_acc, db))
+    return 1;
   return 0;
 }
 
