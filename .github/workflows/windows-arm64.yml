@@ -41,7 +41,7 @@ jobs:
           mkdir bld
           cd bld
           cmake .. -DWITH_SSL=bundled
-          cmake --build . --config RelWithDebinfo --verbose -- -m
+          cmake --build . --config Debug --verbose -- -m
 
       - name: Test MTR
         run: |
