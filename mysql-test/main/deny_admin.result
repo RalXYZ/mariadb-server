@@ -35,7 +35,7 @@ GRANT ALL PRIVILEGES ON *.* TO user1@localhost;
 DENY FILE ON *.* TO user1@localhost;
 connect  con1, localhost, user1,,;
 SELECT 'test' INTO OUTFILE '$MYSQLTEST_VARDIR/tmp/test.txt';
-ERROR 28000: Access denied for user 'user1'@'localhost' (using password: NO)
+ERROR 42000: Access denied; you need (at least one of) the FILE privilege(s) for this operation
 connection default;
 disconnect con1;
 # Test combination of DENY on multiple global privileges

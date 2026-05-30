@@ -54,7 +54,7 @@ DENY FILE ON *.* TO user1@localhost;
 connect (con1, localhost, user1,,);
 
 --replace_result $MYSQLTEST_VARDIR MYSQLTEST_VARDIR
---error ER_ACCESS_DENIED_ERROR
+--error ER_SPECIFIC_ACCESS_DENIED_ERROR
 SELECT 'test' INTO OUTFILE '$MYSQLTEST_VARDIR/tmp/test.txt';
 
 connection default;
