@@ -6571,7 +6571,7 @@ int get_schema_column_record(THD *thd, TABLE_LIST *tables,
                &tables->grant.privilege, 0, 0, MY_TEST(tables->schema_table));
   if (is_temporary_table(tables))
   {
-    tables->grant.privilege.force_allow(TMP_TABLE_ACLS);
+    tables->grant.privilege.force_allow(TMP_TABLE_ACLS, true);
   }
 #endif
 

@@ -157,3 +157,41 @@ DROP USER u1@localhost;
 REVOKE DENY SELECT ON test.* FROM PUBLIC;
 DELETE FROM mysql.global_priv WHERE User='PUBLIC';
 FLUSH PRIVILEGES;
+
+--echo #
+--echo # SHOW GRANTS: user with SELECT on mysql.* but DENY on mysql.global_priv
+--echo # That user must neither see own DENIES, not should he be able to
+--echo # SHOW GRANTS for a another user
+--echo #
+CREATE USER u1@localhost;
+GRANT SELECT ON mysql.* TO u1@localhost;
+DENY SELECT ON mysql.global_priv TO u1@localhost;
+DENY SELECT ON test.* to u1@localhost;
+CREATE USER u2@localhost;
+GRANT SELECT ON test.* TO u2@localhost;
+
+connect(con1, localhost, u1,,);
+--echo # SHOW GRANTS should succeed and must not contain own DENY
+SHOW GRANTS;
+--echo # END SHOW GRANTS;
+--error ER_DBACCESS_DENIED_ERROR
+SHOW GRANTS FOR u2@localhost;
+disconnect con1;
+
+connection default;
+--echo #  Now allow access to mysql.global_priv and verify own DENY are visible
+REVOKE DENY SELECT ON mysql.global_priv FROM u1@localhost;
+
+connect(con1, localhost, u1,,);
+--echo # SHOW GRANTS should succeed and must contain own DENY
+SHOW GRANTS;
+--echo # END SHOW GRANTS;
+--echo # SHOW GRANTS for another user
+SHOW GRANTS FOR u2@localhost;
+--echo # END SHOW GRANTS;
+disconnect con1;
+
+connection default;
+DROP USER u1@localhost;
+DROP USER u2@localhost;
+

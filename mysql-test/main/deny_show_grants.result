@@ -169,3 +169,45 @@ DROP USER u1@localhost;
 REVOKE DENY SELECT ON test.* FROM PUBLIC;
 DELETE FROM mysql.global_priv WHERE User='PUBLIC';
 FLUSH PRIVILEGES;
+#
+# SHOW GRANTS: user with SELECT on mysql.* but DENY on mysql.global_priv
+# That user must neither see own DENIES, not should he be able to
+# SHOW GRANTS for a another user
+#
+CREATE USER u1@localhost;
+GRANT SELECT ON mysql.* TO u1@localhost;
+DENY SELECT ON mysql.global_priv TO u1@localhost;
+DENY SELECT ON test.* to u1@localhost;
+CREATE USER u2@localhost;
+GRANT SELECT ON test.* TO u2@localhost;
+connect con1, localhost, u1,,;
+# SHOW GRANTS should succeed and must not contain own DENY
+SHOW GRANTS;
+Grants for u1@localhost
+GRANT USAGE ON *.* TO `u1`@`localhost`
+GRANT SELECT ON `mysql`.* TO `u1`@`localhost`
+# END SHOW GRANTS;
+SHOW GRANTS FOR u2@localhost;
+ERROR 42000: Access denied for user 'u1'@'localhost' to database 'mysql'
+disconnect con1;
+connection default;
+#  Now allow access to mysql.global_priv and verify own DENY are visible
+REVOKE DENY SELECT ON mysql.global_priv FROM u1@localhost;
+connect con1, localhost, u1,,;
+# SHOW GRANTS should succeed and must contain own DENY
+SHOW GRANTS;
+Grants for u1@localhost
+GRANT USAGE ON *.* TO `u1`@`localhost`
+GRANT SELECT ON `mysql`.* TO `u1`@`localhost`
+DENY SELECT ON `test`.* TO `u1`@`localhost`
+# END SHOW GRANTS;
+# SHOW GRANTS for another user
+SHOW GRANTS FOR u2@localhost;
+Grants for u2@localhost
+GRANT USAGE ON *.* TO `u2`@`localhost`
+GRANT SELECT ON `test`.* TO `u2`@`localhost`
+# END SHOW GRANTS;
+disconnect con1;
+connection default;
+DROP USER u1@localhost;
+DROP USER u2@localhost;
