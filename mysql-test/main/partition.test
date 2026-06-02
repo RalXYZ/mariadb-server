@@ -3252,6 +3252,37 @@ HANDLER h READ a PREV;
 HANDLER h CLOSE;
 DROP TABLE t1;
 
+--echo #
+--echo # MDEV-39790 Assertion failure upon HANDLER operations on a partitioned table
+--echo # MDEV-39805 Server crash in que_fork_get_first_thr
+--echo #
+
+--echo ## MDEV-39790 original case
+CREATE TABLE t1 (c1 INT KEY) PARTITION BY LIST(c1) (PARTITION p1 VALUES IN (1,2,3));
+HANDLER t1 OPEN;
+HANDLER t1 READ `PRIMARY`=(1);
+HANDLER t1 READ `PRIMARY` PREV;
+HANDLER t1 READ `PRIMARY` PREV;
+
+#cleanup
+DROP TABLE t1;
+
+--echo ## MDEV-39805 original case
+CREATE TABLE t1 (c1 INT,c2 INT,PRIMARY KEY(c1)) engine=innodb PARTITION BY KEY ALGORITHM=2 (c1) PARTITIONS 20;
+HANDLER t1 OPEN AS h1;
+HANDLER h1 READ `PRIMARY`=(1);
+HANDLER h1 READ `PRIMARY` PREV;
+HANDLER h1 READ `PRIMARY` PREV;
+drop table t1;
+
+--echo ## MDEV-39805 but with NEXT
+CREATE TABLE t1 (c1 INT,c2 INT,PRIMARY KEY(c1)) engine=innodb PARTITION BY KEY ALGORITHM=2 (c1) PARTITIONS 20;
+HANDLER t1 OPEN AS h1;
+HANDLER h1 READ `PRIMARY`=(1);
+HANDLER h1 READ `PRIMARY` NEXT;
+HANDLER h1 READ `PRIMARY` NEXT;
+drop table t1;
+
 --echo # End of 12.3 tests
 
 --source include/test_db_charset_restore.inc
